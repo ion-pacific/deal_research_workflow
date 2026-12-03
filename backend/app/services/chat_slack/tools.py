@@ -4960,3 +4960,9 @@ def export_to_spreadsheet(inp: ExportToSpreadsheetInput, ctx: dict) -> ToolResul
 # stays stable for every internal tool above.
 register_web_tools(slack_registry)
 register_company_web_tools(slack_registry)
+
+# NDA analyzer (analyze_nda / create_nda_redline). Imported here, after the
+# registry is complete, so the tools exist on slack_registry before
+# chat_mcp_tools clones it. Appended after the web tools: the tool-order
+# prefix that prompt caching keys on is unchanged.
+from .. import chat_nda_tools  # noqa: E402,F401
