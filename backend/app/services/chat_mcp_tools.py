@@ -322,6 +322,19 @@ MCP_INHERITED: frozenset[str] = frozenset({
 # Exposed, but with an MCP-specific implementation replacing the Slack one.
 # Value is the reason, which belongs in code rather than a commit message.
 MCP_REIMPLEMENTED: dict[str, str] = {
+    "analyze_nda": (
+        "Same analysis, minus the uploaded_file_* inputs: those look up a "
+        "file dropped into a Slack conversation, scoped by ctx, which an "
+        "MCP caller doesn't have (see read_uploaded_file below). A claude.ai "
+        "user's attachment reaches the tool as nda_text instead. "
+        "Registered by chat_nda_mcp_tools."
+    ),
+    "create_nda_redline": (
+        "The Slack version posts the .docx into the channel in ctx. An MCP "
+        "caller has no channel, so this version returns dce's sign-in-"
+        "protected 24h download link instead (and drops the uploaded_file_* "
+        "inputs, as analyze_nda does). Registered by chat_nda_mcp_tools."
+    ),
     "ask_data_room": (
         "The Slack version calls Claude server-side on an "
         "ANTHROPIC_API_KEY, because Slack has no model of its own. An MCP "
