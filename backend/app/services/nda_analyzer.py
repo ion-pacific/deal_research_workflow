@@ -283,7 +283,8 @@ def analyze(source: dict) -> dict:
         tpl = _template(cur, terms.get("direction"), law)
         asks = _history(cur, ["representatives_scope", "return_or_destroy", "agreement_term", "remedies_injunctive_relief",
                               "retention_exceptions", "compelled_disclosure", "clickthrough_supersede", "notices",
-                              "indemnity_or_liquidated_damages", "fees_and_costs"], limit=1)
+                              "indemnity_or_liquidated_damages", "fees_and_costs", "standard_of_care",
+                              "representatives_liability"], limit=1)
         prior = _prior_with_counterparty(cur, terms.get("counterparty"))
     for f in flags:
         f["ion_history"] = {t: hist[t] for t in f.pop("_history_topics") if t in hist}
@@ -308,7 +309,7 @@ def analyze(source: dict) -> dict:
             "Present the flags highest-severity first, each with the incoming wording, the norm, and Ion's "
             "track record (how often Ion asked and how often it was accepted); `also_noted` on a flag is the "
             "reviewing model's extra reasoning on the same point -- fold it in, don't list it separately. ion_standard_asks are Ion's "
-            "usual redlines that the term extraction can't detect (e.g. return->destroy, data-room "
+            "usual redlines that the term extraction can't detect (e.g. return->destroy, standard of care, data-room "
             "clickthrough, notices, bond waiver in remedies): check the NDA text for those yourself. Propose "
             "concrete edits, each as {find: exact text copied from the NDA (within one paragraph), replace: "
             "new text} or {insert_after: exact text, text: new paragraph}, prefer Ion's signed_wording / "
