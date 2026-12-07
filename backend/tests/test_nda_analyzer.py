@@ -74,3 +74,34 @@ def test_severity_order():
 def test_core_name():
     assert _core_name("Uniphore Technologies Inc.") == "Uniphore Technologies"
     assert _core_name("Sequoia Capital Management LLC") == "Sequoia"
+
+
+def test_same_term_in_both_durations_is_one_flag():
+    flags = build_flags(_terms(confidentiality_term=_clause(months=60), agreement_term=_clause(months=60)),
+                        "England & Wales", STATS)
+    dur = [f for f in flags if f["topic"] in ("confidentiality_term", "agreement_term")]
+    assert len(dur) == 1
+    assert dur[0]["severity"] == "high"
+    assert dur[0]["finding"].startswith("Confidentiality and agreement term is 60 months")
+    assert set(dur[0]["_history_topics"]) == {"confidentiality_term", "agreement_term"}
+
+
+def test_different_durations_stay_separate():
+    flags = build_flags(_terms(confidentiality_term=_clause(months=60), agreement_term=_clause(months=36)),
+                        "England & Wales", STATS)
+    assert {"confidentiality_term", "agreement_term"} <= set(_topics(flags))
+
+
+def test_model_notes_fold_into_existing_flag():
+    flags = build_flags(_terms(
+        non_compete=_clause(months=24),
+        other_unusual=[
+            {"topic": "non_compete", "title": "Broad non-compete", "why_unusual": "blocks investing", "quote": "x"},
+            {"topic": "other", "title": "Odd clause", "why_unusual": "rare", "quote": "y"},
+            {"topic": "fees_and_costs", "title": "Fee shifting", "why_unusual": "one-way", "quote": "z"}]),
+        "England & Wales", STATS)
+    topics = [f["topic"] for f in flags]
+    assert topics.count("non_compete") == 1
+    nc = next(f for f in flags if f["topic"] == "non_compete")
+    assert nc["severity"] == "high" and nc["also_noted"] == ["Broad non-compete: blocks investing"]
+    assert "other" in topics and "fees_and_costs" in topics

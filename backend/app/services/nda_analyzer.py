@@ -172,6 +172,43 @@ def _flag(topic, severity, finding, clause=None, norm=None, history_topics=None)
             "_history_topics": history_topics or [topic]}
 
 
+def _same_duration(a: dict, b: dict) -> bool:
+    if a.get("perpetual") or b.get("perpetual"):
+        return bool(a.get("perpetual") and b.get("perpetual"))
+    return bool(a.get("months")) and a.get("months") == b.get("months")
+
+
+def _merge_durations(flags: list[dict], terms: dict) -> list[dict]:
+    """One clause often sets both terms ("obligations survive 5 years") -> one flag, not two."""
+    ct, at = (terms.get(c) or {} for c in DURATIONS)
+    dur = [f for f in flags if f["topic"] in DURATIONS]
+    if len(dur) != 2 or not _same_duration(ct, at):
+        return flags
+    keep = dict(dur[0])
+    keep["severity"] = "high" if "high" in (dur[0]["severity"], dur[1]["severity"]) else dur[0]["severity"]
+    keep["finding"] = keep["finding"].replace("confidentiality term", "confidentiality and agreement term", 1)
+    keep["finding"] = keep["finding"][0].upper() + keep["finding"][1:]
+    keep["incoming_quote"] = keep["incoming_quote"] or dur[1]["incoming_quote"]
+    keep["_history_topics"] = list(DURATIONS)
+    return [keep if f is dur[0] else f for f in flags if f is not dur[1]]
+
+
+def _merge_model_notes(flags: list[dict], unusual: list[dict]) -> list[dict]:
+    """Gemini's own 'other_unusual' notes: fold any on a topic we already flagged into that flag
+    (as `also_noted`), so each topic appears once; keep the rest as their own flags."""
+    by_topic = {f["topic"]: f for f in flags}
+    for u in unusual or []:
+        topic = u.get("topic") or "other"
+        note = f"{u.get('title')}: {u.get('why_unusual')}"
+        if topic in by_topic and topic != "other":
+            f = by_topic[topic]
+            f.setdefault("also_noted", []).append(note)
+            f["incoming_quote"] = f["incoming_quote"] or u.get("quote")
+        else:
+            flags.append(_flag(topic, "medium", note, {"quote": u.get("quote")}))
+    return flags
+
+
 def build_flags(terms: dict, law_norm: str, st: dict) -> list[dict]:
     flags = []
     n = st["n"]
@@ -223,9 +260,8 @@ def build_flags(terms: dict, law_norm: str, st: dict) -> list[dict]:
                            "Representatives don't clearly include Ion's investors / LPs / co-investors / financing sources.",
                            {"quote": reps or None},
                            "Ion's single most frequent redline: adding investors/LPs/co-investors to Representatives."))
-    for u in terms.get("other_unusual") or []:
-        flags.append(_flag(u.get("topic") or "other", "medium", f"{u.get('title')}: {u.get('why_unusual')}",
-                           {"quote": u.get("quote")}))
+    flags = _merge_durations(flags, terms)
+    flags = _merge_model_notes(flags, terms.get("other_unusual"))
     order = {"high": 0, "medium": 1, "low": 2}
     return sorted(flags, key=lambda f: order[f["severity"]])
 
@@ -270,7 +306,8 @@ def analyze(source: dict) -> dict:
         "corpus": f"{st['n']} NDAs Ion signed (SharePoint 'NDAs and Mandate Letters'), refreshed weekly",
         "how_to_use": (
             "Present the flags highest-severity first, each with the incoming wording, the norm, and Ion's "
-            "track record (how often Ion asked and how often it was accepted). ion_standard_asks are Ion's "
+            "track record (how often Ion asked and how often it was accepted); `also_noted` on a flag is the "
+            "reviewing model's extra reasoning on the same point -- fold it in, don't list it separately. ion_standard_asks are Ion's "
             "usual redlines that the term extraction can't detect (e.g. return->destroy, data-room "
             "clickthrough, notices, bond waiver in remedies): check the NDA text for those yourself. Propose "
             "concrete edits, each as {find: exact text copied from the NDA (within one paragraph), replace: "
