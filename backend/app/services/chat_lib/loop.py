@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from typing import Any, Awaitable, Callable
 
 from anthropic import AsyncAnthropic
@@ -45,8 +46,69 @@ Event = dict[str, Any]
 EventCallback = Callable[[Event], Awaitable[None]]
 
 
-async def run_chat_turn(
+# ---- usage hooks (app/services/usage_log.py) -------------------------------
+# Optional observers for "who used which tool, when". Set once at startup via
+# set_usage_hooks(); they run in a worker thread and their errors are
+# swallowed, so a broken log can never break a chat turn. They receive the
+# turn ctx (surface / user / conversation ids), never tool inputs or outputs.
+#   on_tool_call(ctx, tool_name, ok, duration_ms, error)
+#   on_turn(ctx, ok, duration_ms, tool_calls, error)
+_usage_hooks: dict[str, Callable[..., None] | None] = {
+    "on_tool_call": None, "on_turn": None,
+}
+
+
+def set_usage_hooks(*, on_tool_call=None, on_turn=None) -> None:
+    _usage_hooks["on_tool_call"] = on_tool_call
+    _usage_hooks["on_turn"] = on_turn
+
+
+async def _observe(name: str, *args) -> None:
+    hook = _usage_hooks.get(name)
+    if hook is None:
+        return
+    try:
+        await asyncio.to_thread(hook, *args)
+    except Exception:  # noqa: BLE001
+        logger.warning("usage hook %s failed", name, exc_info=True)
+
+
+async def run_chat_turn(*, ctx: dict, **kwargs) -> list[dict]:
+    """Run one chat turn (see ``_run_chat_turn``) and report it to the
+    ``on_turn`` usage hook: ok / duration / number of tool calls."""
+    started = time.monotonic()
+    calls: list[str] = []
+    ok, error = False, None
+    try:
+        new_messages = await _run_chat_turn(ctx=ctx, _calls=calls, **kwargs)
+        # The loop only ends on a tool_use turn when max_iters ran out.
+        failed = _last_assistant_wants_tools(new_messages)
+        ok = not failed
+        if failed:
+            error = "max_iters exceeded"
+        return new_messages
+    except BaseException as e:
+        error = f"{type(e).__name__}: {e}"
+        raise
+    finally:
+        await _observe(
+            "on_turn", ctx, ok, int((time.monotonic() - started) * 1000),
+            len(calls), error,
+        )
+
+
+def _last_assistant_wants_tools(new_messages: list[dict]) -> bool:
+    for m in reversed(new_messages):
+        if m.get("role") == "assistant":
+            content = m.get("content") or []
+            return any(isinstance(b, dict) and b.get("type") == "tool_use"
+                       for b in content)
+    return False
+
+
+async def _run_chat_turn(
     *,
+    _calls: list[str],
     client: AsyncAnthropic,
     model: str,
     system: str | list[dict],
@@ -146,7 +208,7 @@ async def run_chat_turn(
         tool_use_blocks = [b for b in final.content if b.type == "tool_use"]
         results = await asyncio.gather(
             *[
-                _dispatch(registry, block, ctx, on_event, final.id)
+                _dispatch(registry, block, ctx, on_event, final.id, _calls)
                 for block in tool_use_blocks
             ]
         )
@@ -172,6 +234,7 @@ async def _dispatch(
     ctx: dict,
     on_event: EventCallback,
     assistant_message_id: str,
+    calls: list[str] | None = None,
 ) -> dict:
     """Run one tool, emit events, return the tool_result content block."""
     await on_event(
@@ -198,13 +261,24 @@ async def _dispatch(
             f"Invalid input for {block.name}: {e.errors(include_url=False)}",
         )
 
+    if calls is not None:
+        calls.append(block.name)
+    started = time.monotonic()
     try:
         raw = await asyncio.to_thread(tool.handler, parsed, ctx)
     except Exception as e:
         logger.exception("tool %s handler raised", block.name)
+        await _observe(
+            "on_tool_call", ctx, block.name, False,
+            int((time.monotonic() - started) * 1000), f"{type(e).__name__}: {e}",
+        )
         return await _emit_error(
             on_event, block, f"{type(e).__name__}: {e}"
         )
+    await _observe(
+        "on_tool_call", ctx, block.name, True,
+        int((time.monotonic() - started) * 1000), None,
+    )
 
     result = raw if isinstance(raw, ToolResult) else ToolResult(output=raw)
     output_text = _serialise_output(result.output)

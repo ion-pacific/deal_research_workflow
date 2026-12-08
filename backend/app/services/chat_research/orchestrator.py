@@ -39,6 +39,9 @@ from ...auth import UserCtx
 from ...config import settings
 from ...db import get_conn
 from ..chat_lib import register_web_tools, run_chat_turn
+from .. import usage_log
+
+usage_log.install()
 from .tools import registry_for_phase
 
 logger = logging.getLogger(__name__)
@@ -908,6 +911,7 @@ async def stream_chat_turn(req: TurnRequest) -> AsyncIterator[str]:
     ctx: dict = {
         "session_id": req.session_id,
         "user": req.user,
+        "surface": "web",
         "undo_unit_id": undo_unit_id,
         "ai_message_id": None,  # set when assistant message is persisted
         "current_assistant_text_buf": [],
