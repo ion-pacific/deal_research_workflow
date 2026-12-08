@@ -59,6 +59,7 @@ def build_default_server():
     from ..services import chat_simulation_tools  # noqa: F401 -- registers onto mcp_registry
     from ..services import chat_rewrite_tools  # noqa: F401 -- registers onto mcp_registry
     from ..services import chat_nda_mcp_tools  # noqa: F401 -- registers onto mcp_registry
+    from ..services import chat_my_mail_tools  # noqa: F401 -- registers onto mcp_registry (caller's own mailbox)
 
     kwargs = {}
     # Usage log (logs.ai_tool_call). Guarded so an older pinned

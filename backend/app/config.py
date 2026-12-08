@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     # silently fall back to trigram-only (no error, just no semantic
     # leg) so local dev without a key still functions.
     openai_api_key: str = ""
+    # Pilot allow-list for the per-user mailbox MCP tools (chat_my_mail_tools):
+    # comma-separated emails. Empty = nobody can use them.
+    my_mail_allowed_users: str = ""
 
     # Gemini -- powers the opt-in `web_search` tool in chat (Google Search
     # grounding). Empty value forces the tool to return a friendly
