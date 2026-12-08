@@ -60,8 +60,16 @@ def build_default_server():
     from ..services import chat_rewrite_tools  # noqa: F401 -- registers onto mcp_registry
     from ..services import chat_nda_mcp_tools  # noqa: F401 -- registers onto mcp_registry
 
+    kwargs = {}
+    # Usage log (logs.ai_tool_call). Guarded so an older pinned
+    # claude_enterprise_utils without the hook still starts.
+    import inspect
+    if "on_tool_call" in inspect.signature(build_server).parameters:
+        from ..services.usage_log import mcp_on_tool_call
+        kwargs["on_tool_call"] = mcp_on_tool_call
     return build_server(
-        mcp_registry, SERVER_NAME, response_filter=make_response_filter()
+        mcp_registry, SERVER_NAME, response_filter=make_response_filter(),
+        **kwargs,
     )
 
 

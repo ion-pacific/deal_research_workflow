@@ -44,6 +44,9 @@ from anthropic import AsyncAnthropic
 from ...config import settings
 from ...db import get_conn
 from ..chat_lib import run_chat_turn
+from .. import usage_log
+
+usage_log.install()
 from ..slack.client import client as slack_client
 from .tools import _md_to_slack, slack_registry
 
@@ -448,6 +451,8 @@ def run_slack_chat_turn(
                 "channel_id": channel_id,
                 "thread_ts": thread_ts,
                 "user_email": user_email,
+                "surface": "todd",
+                "conversation_ref": str(conv["id"]),
             },
         )
     )
