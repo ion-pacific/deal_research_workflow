@@ -20,8 +20,9 @@ Security model (see morning_routine/org_rollout/mail_tools_spec.md):
   * **Plain-text draft bodies.** The model's text is HTML-escaped here, so
     an instruction planted in an email can't smuggle a hidden link or
     tracking image into a draft.
-  * **Pilot allow-list.** `MY_MAIL_ALLOWED_USERS` (comma-separated emails).
-    Empty = nobody. Checked on every call, before any token is minted.
+  * **Allow-list.** `MY_MAIL_ALLOWED_USERS`: comma-separated emails and/or
+    whole domains as `@ionpacific.com`. Empty = nobody. Checked on every
+    call, before any token is minted.
   * Registered on `mcp_registry` only -- Todd (slack_registry) has no
     per-user Entra session and must never reach a mailbox.
   * Output still goes through the server-wide PII response filter; the
@@ -82,6 +83,17 @@ def _allowed_users() -> set[str]:
     return {e.strip().lower() for e in raw.replace(";", ",").split(",") if e.strip()}
 
 
+def _is_allowed(email: str, allowed: set[str]) -> bool:
+    """An entry is an exact address, or a whole domain written as
+    ``@domain`` (e.g. ``@ionpacific.com``). Guest accounts in the tenant
+    carry a different address (``...#EXT#@...onmicrosoft.com``), so a domain
+    entry does not admit them. There is no wildcard for "everyone"."""
+    at = email.rfind("@")
+    if at <= 0:
+        return False
+    return email in allowed or email[at:] in allowed
+
+
 def _caller_email(ctx: dict) -> str:
     ident = (ctx or {}).get("identity") or {}
     email = (ident.get("email") or ident.get("preferred_username") or ident.get("upn") or "")
@@ -91,11 +103,10 @@ def _caller_email(ctx: dict) -> str:
             "not_signed_in",
             "Mailbox tools only work through the Ion Deal Research connector in "
             "claude.ai, signed in with your Ion Microsoft account.")
-    if email not in _allowed_users():
+    if not _is_allowed(email, _allowed_users()):
         raise _Refused(
             "not_in_pilot",
-            "Mailbox tools are in a limited pilot and not enabled for this account. "
-            "Ask Rom to be added.")
+            "Mailbox tools are not enabled for this account. Ask Rom to be added.")
     return email
 
 

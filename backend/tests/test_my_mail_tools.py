@@ -145,3 +145,20 @@ def test_tools_registered_on_mcp_registry_only():
     slack_names = {t["name"] for t in slack_registry.as_anthropic_tools()}
     assert names <= mcp_names
     assert not names & slack_names
+
+
+def test_domain_entry_admits_domain_only(monkeypatch):
+    allowed = {"@ionpacific.com", "partner@other.com"}
+    assert mm._is_allowed("anyone@ionpacific.com", allowed)
+    assert mm._is_allowed("partner@other.com", allowed)
+    assert not mm._is_allowed("x@other.com", allowed)
+    assert not mm._is_allowed("x@evil-ionpacific.com", allowed)
+    assert not mm._is_allowed("x@ionpacific.com.evil.com", allowed)
+    assert not mm._is_allowed("guest_x.com#ext#@ionpacific.onmicrosoft.com", allowed)
+    assert not mm._is_allowed("@ionpacific.com", allowed)
+
+
+def test_domain_allow_list_via_settings(monkeypatch):
+    monkeypatch.setattr(mm.settings, "my_mail_allowed_users", "@ionpacific.com", raising=False)
+    ctx = {"identity": {"email": "New.Person@IonPacific.com"}, "access_token": "x"}
+    assert mm._caller_email(ctx) == "new.person@ionpacific.com"
