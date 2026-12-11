@@ -297,6 +297,8 @@ MCP_INHERITED: frozenset[str] = frozenset({
     "get_org_dossier",
     "search_email_threads",
     "read_email_thread",
+    "read_email_message",
+    "search_email_text",
     "find_email_contacts",
     "search_dealcloud_activities",
     "read_dealcloud_activity",
