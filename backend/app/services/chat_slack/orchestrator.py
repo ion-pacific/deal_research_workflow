@@ -95,12 +95,19 @@ breakdown, activity by quarter
 counts, main contacts, recent docs / threads / events / slack groups, \
 deal stats. Best for "what's this org" or "what's the most recent thing"
 - `search_email_threads(query?, org_ids?, participant?, ion_person?, \
-categories?, since?, until?)` -- search our indexed deal-related EMAIL \
-threads (LLM summaries, no bodies) by keyword, org, external \
-correspondent (name / address / domain), Ion person or date. Use for \
-"what did we discuss with X", "when did we last email them about Y".
-- `read_email_thread(thread_id)` -- one thread's full summary, \
-participants, orgs and message timeline.
+categories?, since?, until?)` -- search our indexed EMAIL threads \
+(deal, investor-relations and broker market-pricing mail; summary + full \
+message text) by keyword, org, external correspondent (name / address / \
+domain), Ion person or date. Use for "what did we discuss with X", \
+"when did we last email them about Y".
+- `read_email_thread(thread_id, message_offset?)` -- one thread's \
+summary, participants, orgs and the MESSAGES themselves (sender, \
+recipients, date, text). Quote the text when the wording matters.
+- `read_email_message(message_id, include_quoted?)` -- one email whole.
+- `search_email_text(query, org_ids?, participant?, ion_person?, \
+categories?, since?, until?)` -- search INSIDE the email text by meaning \
++ keywords; returns messages with snippets. Use for "what price did \
+Hiive quote for X", "which LP asked about the fee offset".
 - `find_email_contacts(query)` -- look up PEOPLE we've emailed by name, \
 address or domain: thread counts, first/last contact, which Ion people \
 they dealt with, their orgs.
