@@ -78,14 +78,21 @@ async def run_chat_turn(*, ctx: dict, **kwargs) -> list[dict]:
     ``on_turn`` usage hook: ok / duration / number of tool calls."""
     started = time.monotonic()
     calls: list[str] = []
+    state: dict[str, Any] = {}
     ok, error = False, None
     try:
-        new_messages = await _run_chat_turn(ctx=ctx, _calls=calls, **kwargs)
+        new_messages = await _run_chat_turn(
+            ctx=ctx, _calls=calls, _state=state, **kwargs)
         # The loop only ends on a tool_use turn when max_iters ran out.
         failed = _last_assistant_wants_tools(new_messages)
         ok = not failed
         if failed:
             error = "max_iters exceeded"
+        elif state.get("wrapped_up"):
+            # Still a failure for the usage log: the model wanted more tool
+            # calls than the cap allowed. The user got a partial answer.
+            ok = False
+            error = "max_iters exceeded (answered with partial results)"
         return new_messages
     except BaseException as e:
         error = f"{type(e).__name__}: {e}"
@@ -120,6 +127,8 @@ async def _run_chat_turn(
     max_tokens: int = 4096,
     max_iters: int = 8,
     thinking: dict | None = None,
+    wrap_up_on_max_iters: bool = False,
+    _state: dict[str, Any] | None = None,
 ) -> list[dict]:
     """Append ``user_message`` to ``history`` and run the tool-use loop
     until the model returns ``stop_reason='end_turn'``.
@@ -136,7 +145,14 @@ async def _run_chat_turn(
 
     ``thinking`` is forwarded as-is. For Sonnet 4.6 set
     ``{"type": "adaptive"}``; for Haiku 4.5 omit it (faster, cheaper,
-    no thinking)."""
+    no thinking).
+
+    ``wrap_up_on_max_iters``: when the cap is hit while the model still
+    wants tools, make ONE more call with ``tool_choice={"type": "none"}``
+    and a note asking it to answer from what it has found so far, instead
+    of ending the turn with no answer at all. A user who asked a hard
+    question then gets a partial answer plus what is still open, not just
+    an error. ``turn_failed`` is emitted only if that call fails too."""
     new_messages: list[dict] = []
     new_messages.append({"role": "user", "content": user_message})
 
@@ -214,6 +230,70 @@ async def _run_chat_turn(
         )
         new_messages.append({"role": "user", "content": results})
 
+    if wrap_up_on_max_iters and new_messages[-1].get("role") == "user":
+        # The last message holds the tool results of the final iteration.
+        # A text block after tool_result blocks in the same user turn is
+        # valid, and keeps the tool_use/tool_result pairing intact.
+        new_messages[-1] = {
+            **new_messages[-1],
+            "content": list(new_messages[-1]["content"]) + [
+                {"type": "text", "text": _WRAP_UP_NOTE.format(n=max_iters)}
+            ],
+        }
+        request = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "system": system,
+            "tools": registry.as_anthropic_tools(),
+            "tool_choice": {"type": "none"},
+            "messages": history + new_messages,
+        }
+        if thinking is not None:
+            request["thinking"] = thinking
+        try:
+            await on_event({"type": "assistant_start"})
+            async with client.messages.stream(**request) as stream:
+                async for event in stream:
+                    if (event.type == "content_block_delta"
+                            and event.delta.type == "text_delta"):
+                        await on_event(
+                            {"type": "text_delta", "text": event.delta.text})
+                final = await stream.get_final_message()
+            assistant_content = [
+                _dump(b) for b in final.content if b.type != "tool_use"
+            ]
+            if not assistant_content:
+                raise RuntimeError("wrap-up call returned no text")
+            new_messages.append(
+                {"role": "assistant", "content": assistant_content})
+            await on_event(
+                {
+                    "type": "assistant_message",
+                    "message_id": final.id,
+                    "stop_reason": final.stop_reason,
+                    "model": final.model,
+                    "usage": _usage_to_dict(final.usage),
+                    "content": assistant_content,
+                }
+            )
+            if _state is not None:
+                _state["wrapped_up"] = True
+            logger.warning("max_iters (%s) hit; answered with partial results",
+                           max_iters)
+            await on_event(
+                {"type": "turn_complete", "stop_reason": "max_iters_wrap_up"}
+            )
+            return new_messages
+        except Exception:  # noqa: BLE001
+            logger.exception("max_iters wrap-up call failed")
+            # Drop the note so the persisted history is the same shape as a
+            # plain max_iters failure.
+            new_messages[-1] = {
+                **new_messages[-1],
+                "content": [b for b in new_messages[-1]["content"]
+                            if b.get("type") == "tool_result"],
+            }
+
     # Hit max_iters without end_turn. Surface as an error event so the
     # orchestrator can mark the turn errored, but don't crash the
     # FastAPI handler -- a stuck loop is recoverable; an unhandled
@@ -226,6 +306,17 @@ async def _run_chat_turn(
         }
     )
     return new_messages
+
+
+_WRAP_UP_NOTE = (
+    "[System note, not from the user] You have used all {n} tool-call "
+    "rounds for this message and cannot call any more tools. Answer the "
+    "user NOW from what the tool results above already show: give what "
+    "you found, with its source, then say plainly what you could not "
+    "confirm and suggest one narrower follow-up question that would get "
+    "the rest. Do not claim something is absent from a document unless a "
+    "tool result actually showed that."
+)
 
 
 async def _dispatch(

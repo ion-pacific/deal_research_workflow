@@ -25,6 +25,7 @@ import psycopg2.extras
 
 from ..config import settings
 from ..db import get_conn
+from .text_match import compile_tolerant
 
 
 @dataclass
@@ -41,6 +42,10 @@ class DocumentBodyResult:
     body: str | None
     cached: bool
     error: str | None
+    # Where the returned window starts in the full body, and where the next
+    # one would (None when the window reaches the end, or for query results).
+    offset: int = 0
+    next_offset: int | None = None
 
 
 def _resolve_document_id(
@@ -142,24 +147,21 @@ def _filter_body_to_snippets(
     """Return the parts of `body` near case-insensitive occurrences of
     `query`, with `ctx_chars` of context on each side, joined by
     `\\n\\n---\\n\\n`, capped at `max_chars`. If the query is not
-    found at all, returns an empty string (caller surfaces that)."""
-    if not query:
+    found at all, returns an empty string (caller surfaces that).
+
+    Matching ignores quote style, dash style and line breaks (see
+    text_match.tolerant_pattern): an LPA's `“Temporary Investment”` is
+    found by `"Temporary Investment"`."""
+    if not query or not query.strip():
         return body[:max_chars]
-    needle = query.lower()
-    hay = body.lower()
-    if needle not in hay:
-        return ""
     # Walk all match positions, build (start, end) spans with context.
     spans: list[tuple[int, int]] = []
-    pos = 0
-    while True:
-        i = hay.find(needle, pos)
-        if i < 0:
-            break
-        start = max(0, i - ctx_chars)
-        end = min(len(body), i + len(needle) + ctx_chars)
+    for m in compile_tolerant(query).finditer(body):
+        start = max(0, m.start() - ctx_chars)
+        end = min(len(body), m.end() + ctx_chars)
         spans.append((start, end))
-        pos = i + len(needle)
+    if not spans:
+        return ""
     # Merge overlapping spans (cheap because they're already sorted).
     merged: list[tuple[int, int]] = []
     for s, e in spans:
@@ -192,12 +194,19 @@ def get_document_body(
     web_url: Optional[str] = None,
     max_chars: int = 20_000,
     query: Optional[str] = None,
+    offset: int = 0,
 ) -> DocumentBodyResult:
     """Return the document body, extracting on-demand if not cached.
 
     When `query` is given, the returned body is filtered to ~500 char
     windows around each case-insensitive match. Use this for long docs
-    (PPM, LPA) where the user is asking about a specific topic."""
+    (PPM, LPA) where the user is asking about a specific topic.
+
+    Without a query, returns `max_chars` characters starting at `offset`,
+    so a long document can be read page by page (`next_offset` says where
+    the next window starts). A query that misses falls back to the same
+    window."""
+    offset = max(0, offset or 0)
 
     doc_id = _resolve_document_id(document_id, document_name, web_url)
     if doc_id is None:
@@ -251,21 +260,22 @@ def get_document_body(
                 total_chars=total, returned_chars=len(snippets),
                 truncated=False, body=snippets, cached=cached, error=None,
             )
-        # Query not found: fall through to the unfiltered head with an
+        # Query not found: fall through to the unfiltered window with an
         # `error` hint so the model knows the query missed and can
         # decide whether to read more or try a different query.
-        head = body[:max_chars]
+        window, next_offset = _window(body, offset, max_chars)
         return DocumentBodyResult(
             document_id=doc_id, ok=True, name=row["name"], path=row["path"],
             web_url=row["web_url"],
             modified_at=row["modified_at"].isoformat() if row["modified_at"] else None,
-            total_chars=total, returned_chars=len(head),
-            truncated=total > max_chars, body=head, cached=cached,
+            total_chars=total, returned_chars=len(window),
+            truncated=next_offset is not None, body=window, cached=cached,
             error=f"query_not_found:{query!r}",
+            offset=min(offset, total), next_offset=next_offset,
         )
 
-    truncated = total > max_chars
-    returned = body[:max_chars] if truncated else body
+    returned, next_offset = _window(body, offset, max_chars)
+    truncated = next_offset is not None
 
     return DocumentBodyResult(
         document_id=doc_id,
@@ -280,12 +290,22 @@ def get_document_body(
         body=returned,
         cached=cached,
         error=None,
+        offset=min(offset, total),
+        next_offset=next_offset,
     )
+
+
+def _window(body: str, offset: int, max_chars: int) -> tuple[str, int | None]:
+    """`max_chars` of `body` from `offset`, and the offset of the next
+    window (None when this one reaches the end)."""
+    start = min(offset, len(body))
+    end = min(len(body), start + max_chars)
+    return body[start:end], (end if end < len(body) else None)
 
 
 def to_tool_output(result: DocumentBodyResult) -> dict:
     """Render a DocumentBodyResult as the dict Claude will see."""
-    return {
+    out = {
         "document_id":  result.document_id,
         "ok":           result.ok,
         "name":         result.name,
@@ -299,3 +319,16 @@ def to_tool_output(result: DocumentBodyResult) -> dict:
         "cached":       result.cached,
         "error":        result.error,
     }
+    if result.offset:
+        out["offset"] = result.offset
+    if result.next_offset is not None:
+        out["next_offset"] = result.next_offset
+        out["hint"] = (
+            f"Only characters {result.offset:,}-{result.next_offset:,} of "
+            f"{result.total_chars:,} were returned. The rest of the document "
+            f"IS available: pass query='<one or two key words>' to jump to "
+            f"the relevant passages, or offset={result.next_offset} to read "
+            f"the next window. Do not conclude a section is missing until "
+            f"you have done one of those."
+        )
+    return out
