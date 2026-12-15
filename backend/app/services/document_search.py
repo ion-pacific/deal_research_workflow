@@ -569,30 +569,62 @@ SELECT id, name, path, modified_at, web_url, summary_preview, score, match_kind
 """
 
 
-_SEMANTIC_SQL_ORG = """
-WITH q AS (SELECT %s::public.vector AS qvec, %s::int AS lim)
+# Semantic leg for org-scoped search: two queries, not one with an
+# "array_length(orgs) = 0 OR EXISTS (...)" switch. That disjunction stopped
+# the planner from filtering first: it computed the cosine distance to all
+# ~300k document embeddings (5.5 GB), sorted them, and only then kept the
+# handful in the orgs. Every Todd/MCP search_documents call took 60-115s
+# (2026-12-15; Kristaps saw Todd "freeze").
+#
+# Scoped: materialize the org's documents first, then rank exactly over just
+# those (0.1s for 154 docs, ~1s for the largest org, 18k docs). Exact rather
+# than HNSW on purpose: HNSW + a selective filter post-filters and can return
+# fewer than `lim` rows.
+#
+# Global: the query vector goes INLINE in ORDER BY so the HNSW index can
+# serve it (~1s). A CTE / sub-select operand hides it from the planner and
+# forces a full scan -- same discipline as org_search._SEMANTIC_SQL.
+# pgvector's default hnsw.ef_search (40) is far too low for this index:
+# measured against exact search, one query got 0 of the true top 30 at 40
+# and 30/30 at 100+. 400 gave top-10 10/10 on every query tried, <1.5s.
+_HNSW_EF_SEARCH = 400
+_SEMANTIC_SQL_ORG_SCOPED = """
+WITH scoped AS MATERIALIZED (
+    SELECT DISTINCT oe.entity_id AS id
+      FROM dealcloud.organization_entity oe
+     WHERE oe.entity_type = 'document'
+       AND oe.organization_id = ANY (%(orgs)s::int[])
+)
 SELECT d.id,
        d.name,
        d.path,
        d.modified_at,
        d.web_url,
        LEFT(COALESCE(d.summary, ''), 200) AS summary_preview,
-       1 - (de.embedding <=> (SELECT qvec FROM q)) AS score,
+       1 - (de.embedding <=> %(qvec)s::public.vector) AS score,
+       'semantic'::text AS match_kind
+  FROM scoped s
+  JOIN dealcloud.document_embedding de
+    ON de.document_id = s.id AND de.model = %(model)s
+  JOIN dealcloud.document d ON d.id = s.id
+ ORDER BY de.embedding <=> %(qvec)s::public.vector
+ LIMIT %(lim)s
+"""
+
+_SEMANTIC_SQL_ORG_GLOBAL = """
+SELECT d.id,
+       d.name,
+       d.path,
+       d.modified_at,
+       d.web_url,
+       LEFT(COALESCE(d.summary, ''), 200) AS summary_preview,
+       1 - (de.embedding <=> %(qvec)s::public.vector) AS score,
        'semantic'::text AS match_kind
   FROM dealcloud.document_embedding de
   JOIN dealcloud.document d ON d.id = de.document_id
- WHERE de.model = %s
-   AND (
-     COALESCE(array_length(%s::int[], 1), 0) = 0
-     OR EXISTS (
-       SELECT 1 FROM dealcloud.organization_entity oe
-        WHERE oe.entity_type = 'document'
-          AND oe.entity_id = d.id
-          AND oe.organization_id = ANY (%s::int[])
-     )
-   )
- ORDER BY de.embedding <=> (SELECT qvec FROM q)
- LIMIT (SELECT lim FROM q)
+ WHERE de.model = %(model)s
+ ORDER BY de.embedding <=> %(qvec)s::public.vector
+ LIMIT %(lim)s
 """
 
 
@@ -624,7 +656,13 @@ def _semantic_rows_org(org_ids: list[int], query: str, limit: int) -> list[dict]
     orgs = org_ids or []
     with get_conn() as conn:
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
-        cur.execute(_SEMANTIC_SQL_ORG, (vec, limit, _EMBED_MODEL, orgs, orgs))
+        args = {"qvec": vec, "lim": limit, "model": _EMBED_MODEL, "orgs": orgs}
+        if orgs:
+            cur.execute(_SEMANTIC_SQL_ORG_SCOPED, args)
+        else:
+            # LOCAL: this transaction only, so it is safe on a pooled conn.
+            cur.execute(f"SET LOCAL hnsw.ef_search = {_HNSW_EF_SEARCH}")
+            cur.execute(_SEMANTIC_SQL_ORG_GLOBAL, args)
         return list(cur.fetchall())
 
 

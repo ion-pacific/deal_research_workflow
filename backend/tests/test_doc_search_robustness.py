@@ -205,3 +205,49 @@ def test_wrap_up_is_off_by_default():
     assert len(client.requests) == 2
     assert all("tool_choice" not in r for r in client.requests)
     assert events[-1]["type"] == "turn_failed"
+
+
+# ---- search_documents semantic leg: scoped vs global SQL ---------------------
+
+def test_org_semantic_leg_filters_first_and_inlines_the_vector(monkeypatch):
+    from app.services import document_search as ds
+
+    executed = []
+
+    class _Cur:
+        def execute(self, sql, args=None):
+            executed.append((sql, args))
+
+        def fetchall(self):
+            return []
+
+    class _Conn:
+        def cursor(self, **_):
+            return _Cur()
+
+    class _Ctx:
+        def __enter__(self):
+            return _Conn()
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(ds, "get_conn", lambda: _Ctx())
+    monkeypatch.setattr(ds, "embed_query", lambda q: [0.0, 1.0])
+
+    ds._semantic_rows_org([12173, 240562], "Vsquared", 30)
+    sql, args = executed[-1]
+    assert sql is ds._SEMANTIC_SQL_ORG_SCOPED and args["orgs"] == [12173, 240562]
+    assert "MATERIALIZED" in sql
+
+    executed.clear()
+    ds._semantic_rows_org([], "Vsquared", 30)
+    assert executed[0][0].startswith("SET LOCAL hnsw.ef_search")
+    sql, _ = executed[1]
+    assert sql is ds._SEMANTIC_SQL_ORG_GLOBAL
+
+    # The ORDER BY operand must be the inline parameter, never a sub-select:
+    # a sub-select hides the vector from the planner and forces a full scan.
+    for q in (ds._SEMANTIC_SQL_ORG_SCOPED, ds._SEMANTIC_SQL_ORG_GLOBAL):
+        order_by = q[q.index("ORDER BY"):]
+        assert "%(qvec)s::public.vector" in order_by and "SELECT" not in order_by
