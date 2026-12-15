@@ -604,6 +604,43 @@ def _match_funds(cur, fund_name: str) -> list[dict]:
 _MD_LINK = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 _MD_BOLD = re.compile(r"\*\*([^*]+)\*\*")
 
+# Tool-call markup the model sometimes leaks into its prose. Seen 2026-12-15:
+# "Here's what the <parameter name="web_url">https://...LPA.pdf</parameter>
+# says" -- the model meant a link, wrote the tool-input syntax instead, and
+# Slack showed the raw tag. A parameter wrapping a URL becomes a Slack link
+# labelled with the file name; any other value is kept as plain text; bare
+# invoke / function_calls tags are dropped.
+_LEAKED_PARAM = re.compile(
+    r"<parameter\s+name=\"[^\"]*\">\s*(.*?)\s*(?:</parameter>|(?=\s)|$)",
+    re.DOTALL,
+)
+_LEAKED_TAG = re.compile(
+    r"</?(?:parameter|invoke|function_calls)\b[^>]*>"
+)
+
+
+def _url_label(url: str) -> str:
+    """Readable link text for a bare URL: its decoded file name without the
+    extension, e.g. '.../Stonecutter%20III%20LPA.pdf' -> 'Stonecutter III LPA'."""
+    from urllib.parse import unquote, urlparse
+
+    name = unquote(urlparse(url).path.rstrip("/").rsplit("/", 1)[-1])
+    name = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", name)
+    name = re.sub(r"[|<>*_`]", " ", name)
+    name = " ".join(name.split())[:80]
+    return name or "link"
+
+
+def _strip_leaked_markup(text: str) -> str:
+    def param(m: re.Match) -> str:
+        value = m.group(1).strip()
+        if re.fullmatch(r"https?://\S+", value):
+            return f"<{value}|{_url_label(value)}>"
+        return value
+
+    text = _LEAKED_PARAM.sub(param, text)
+    return _LEAKED_TAG.sub("", text)
+
 
 def _md_to_slack(text: str) -> str:
     """Convert the one-pager's standard markdown into Slack mrkdwn so it
@@ -613,6 +650,9 @@ def _md_to_slack(text: str) -> str:
     standard markdown -- right for a web view; Slack needs this.)"""
     if not text:
         return ""
+    if "<parameter" in text or "<invoke" in text or "function_calls>" in text \
+            or "</parameter>" in text:
+        text = _strip_leaked_markup(text)
     out_lines = []
     for line in text.split("\n"):
         m = re.match(r"^(\s*)-\s+(.*)$", line)
