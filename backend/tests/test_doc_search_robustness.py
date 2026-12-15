@@ -251,3 +251,28 @@ def test_org_semantic_leg_filters_first_and_inlines_the_vector(monkeypatch):
     for q in (ds._SEMANTIC_SQL_ORG_SCOPED, ds._SEMANTIC_SQL_ORG_GLOBAL):
         order_by = q[q.index("ORDER BY"):]
         assert "%(qvec)s::public.vector" in order_by and "SELECT" not in order_by
+
+
+# ---- leaked tool-call markup in Todd's prose -----------------------------------
+
+def test_leaked_parameter_url_becomes_a_slack_link():
+    url = ("https://ionpacific.sharepoint.com/sites/IONPacificShare/Shared%20Documents/"
+           "SCIII%20Docs/LPA/Ion%20Pacific%20Stonecutter%20III%20(Cayman)%20-%20"
+           "Limited%20Partnership%20Agreement.pdf")
+    text = f'Here\'s what the <parameter name="web_url">{url}</parameter> says on recycling:'
+    out = slack_tools._md_to_slack(text)
+    assert out == (f"Here's what the <{url}|Ion Pacific Stonecutter III (Cayman) - "
+                   f"Limited Partnership Agreement> says on recycling:")
+
+
+def test_leaked_markup_variants():
+    md = slack_tools._md_to_slack
+    # Unclosed tag around a URL.
+    assert md('see <parameter name="web_url">https://x.com/a/Deck.pptx and more') == \
+        "see <https://x.com/a/Deck.pptx|Deck> and more"
+    # Non-URL value is kept as text; stray tags are dropped.
+    assert md('<invoke name="read_document">doc <parameter name="query">fees</parameter></invoke>') == \
+        "doc fees"
+    # Normal Slack links and markdown links are untouched.
+    assert md("<https://x.com|X> and [Y](https://y.com)") == \
+        "<https://x.com|X> and <https://y.com|Y>"
