@@ -33,6 +33,7 @@ from .deals_tracker import compute_new_deals_to_discuss, TrackerError
 from ...db import get_conn
 from ..embed import EmbedError, EmbedNotConfigured, embed_query, vector_literal
 from ..embed import MODEL as _EMBED_MODEL
+from ..text_match import tolerant_pattern
 
 
 # ---------------------------------------------------------------------------
@@ -426,7 +427,19 @@ class ReadDocumentInput(BaseModel):
             "(case-insensitive) plus ~500 chars of surrounding "
             "context. Use this when the doc is long (e.g. a PPM or "
             "LPA) and you only need the section about a specific "
-            "topic like 'GP commitment' or 'management fee'."
+            "topic like 'GP commitment' or 'management fee'. Keep it "
+            "to one or two words as they would appear in the document "
+            "(an LPA says 'recallable' or 'reinvest', rarely "
+            "'recycling'); quote style and line breaks are ignored."
+        ),
+    )
+    offset: int = Field(
+        0, ge=0,
+        description=(
+            "Character position to start reading from, when no `query` is "
+            "given. A long document comes back in windows of max_chars: "
+            "pass the returned `next_offset` to read the next one instead "
+            "of re-reading the start. Ignored when `query` matches."
         ),
     )
 
@@ -488,7 +501,9 @@ def search_documents(inp: SearchDocumentsInput, ctx: dict) -> ToolResult:
         "citing back to the user in Slack. Identify the doc by "
         "document_id (preferred), document_name, or web_url. "
         "For long docs (PPM, LPA, IC memo) pass `query` to filter "
-        "the returned body to paragraphs about a specific topic."
+        "the returned body to paragraphs about a specific topic, or "
+        "`offset` (the returned `next_offset`) to read past the first "
+        "window. A truncated result is NOT the end of the document."
         + _LINK_RULE
     ),
     ReadDocumentInput,
@@ -501,6 +516,7 @@ def read_document(inp: ReadDocumentInput, ctx: dict) -> ToolResult:
         web_url=inp.web_url,
         max_chars=inp.max_chars,
         query=inp.query,
+        offset=inp.offset,
     )
     return ToolResult(output=to_tool_output(result))
 
@@ -4180,6 +4196,11 @@ def _find_text_in_bodies(
 ) -> tuple[list[dict], dict]:
     """Literal case-insensitive search of cached document BODIES.
 
+    "Literal" is forgiving about typesetting only: straight and curly
+    quotes match each other, dash styles match each other, and a space
+    matches any whitespace run, including the line breaks PDF extraction
+    leaves mid-sentence (see app/services/text_match.py).
+
     The content-side twin of _find_docs_by_path. A figure, a clause or a
     name is a literal question, and semantic top-k answers it badly: asked
     where a $3.55bn pipeline number came from, retrieval returned
@@ -4211,13 +4232,14 @@ def _find_text_in_bodies(
         coverage = dict(cur.fetchone() or {})
         # strpos/substring rather than returning bodies: a body runs to tens
         # of thousands of characters and 30 of them would swamp the turn.
+        pattern = tolerant_pattern(text)
         cur.execute(
             f"""
             WITH m AS (
                 SELECT id, name, path, body,
-                       strpos(lower(body), lower(%s)) AS pos
+                       regexp_instr(body, %s, 1, 1, 0, 'i') AS pos
                 FROM dealcloud.document
-                WHERE body ILIKE %s{scope_sql}
+                WHERE body ~* %s{scope_sql}
             )
             SELECT id, name, path, pos,
                    substring(body from greatest(1, pos - %s) for %s) AS snippet
@@ -4225,7 +4247,7 @@ def _find_text_in_bodies(
             ORDER BY path
             LIMIT %s
             """,
-            tuple([text, f"%{text}%"] + scope_args
+            tuple([pattern, pattern] + scope_args
                   + [_SNIPPET_BEFORE, _SNIPPET_LEN, _CONTENT_MATCH_LIMIT]),
         )
         rows = [dict(r) for r in cur.fetchall()]
@@ -4240,9 +4262,14 @@ class FindInDocumentsInput(BaseModel):
             "LITERAL text to find inside documents -- a figure ('3.55'), a "
             "phrase ('liquidation preference'), a name. Matched as a "
             "case-insensitive substring of the document's extracted text, "
-            "NOT semantically, so write it exactly as it would appear in "
-            "the file. Numbers are formatted inconsistently across "
-            "documents, so if '3.55bn' finds nothing, try '3.55' or "
+            "NOT semantically, so write it as it would appear in the file. "
+            "Quote style, dash style and line breaks do not matter (a "
+            "straight quote matches a curly one; a space matches a line "
+            "break). Keep it SHORT: one distinctive fragment matches far "
+            "more often than a whole sentence -- 'Temporary Investment' "
+            "rather than '\"Temporary Investments\" means' (a plural or one "
+            "changed word misses). Numbers are formatted inconsistently "
+            "across documents, so if '3.55bn' finds nothing, try '3.55' or "
             "'3,550'."
         ),
     )
@@ -4251,7 +4278,20 @@ class FindInDocumentsInput(BaseModel):
         description=(
             "Optional data-room build job id, to restrict the search to "
             "that room's documents. Omit to search every document whose "
-            "text has been extracted."
+            "text has been extracted. This is a JOB id from "
+            "build_data_room / check_data_room_build -- NOT a document id; "
+            "to search inside particular documents use document_ids."
+        ),
+    )
+    document_ids: list[int] | None = Field(
+        default=None,
+        max_length=50,
+        description=(
+            "Optional document ids (as returned by search_documents, "
+            "find_documents_by_name or an earlier find_in_documents) to "
+            "search INSIDE only those documents -- e.g. find a clause in "
+            "one LPA you already identified. Combined with job_id, only "
+            "documents in both are searched."
         ),
     )
 
@@ -4286,13 +4326,32 @@ def find_in_documents(inp: FindInDocumentsInput, ctx: dict) -> ToolResult:
         try:
             job = get_build_job(inp.job_id)
         except ValueError as e:
-            return ToolResult(output=str(e))
+            return ToolResult(output=(
+                f"{e}. job_id takes a data-room build JOB id; if "
+                f"{inp.job_id} is a document id, pass document_ids="
+                f"[{inp.job_id}] instead."
+            ))
         except _DceUnavailable as e:
             return ToolResult(output=f"Data room build unavailable: {e}")
         doc_ids = job.doc_ids or []
         where = f"data room job {inp.job_id}"
         if not doc_ids:
             return ToolResult(output=f"Data room job {inp.job_id} has no documents yet.")
+    if inp.document_ids:
+        wanted = list(dict.fromkeys(inp.document_ids))
+        if doc_ids is None:
+            doc_ids = wanted
+            where = (f"document {wanted[0]}" if len(wanted) == 1
+                     else f"the {len(wanted)} documents given")
+        else:
+            in_room = set(doc_ids)
+            doc_ids = [d for d in wanted if d in in_room]
+            where += f", limited to the {len(wanted)} document id(s) given"
+            if not doc_ids:
+                return ToolResult(output=(
+                    f"None of document_ids {wanted} are in data room job "
+                    f"{inp.job_id}. Drop job_id to search them directly."
+                ))
 
     rows, cov = _find_text_in_bodies(inp.text, doc_ids=doc_ids)
     with_body = cov.get("with_body") or 0
@@ -4306,9 +4365,13 @@ def find_in_documents(inp: FindInDocumentsInput, ctx: dict) -> ToolResult:
 
     if not rows:
         return ToolResult(output=(
-            f"No document contains {inp.text!r}. {searched} If you expected "
-            f"a hit, try a different formatting of the same value (for a "
-            f"figure: '3.55' rather than '$3.55bn')."
+            f"No document contains {inp.text!r} (quote style and line "
+            f"breaks were already ignored). {searched} If you expected a "
+            f"hit, try a SHORTER fragment (one or two distinctive words; "
+            f"drop plurals and surrounding words) or a different formatting "
+            f"of the same value (for a figure: '3.55' rather than "
+            f"'$3.55bn'). Do not tell the user the text is missing from a "
+            f"document until a short fragment has also missed."
         ))
 
     out = [f"{len(rows)} document(s) contain {inp.text!r}:", ""]

@@ -137,11 +137,19 @@ spelunking the chronological dossier when the user asks about content \
 candidates with summary previews. Pair with read_document_summary or \
 read_document.
 - `read_document(document_id | document_name | web_url, \
-max_chars=20000, query?)` -- FULL TEXT BODY of a document. Cached \
-after first read. For long docs (PPMs, LPAs, IC memos) pass `query` \
-to filter the body to ~500-char windows around your topic instead \
-of dumping the whole doc -- much more token-efficient. If \
-`error="query_not_found:..."` comes back, refine the query.
+max_chars=20000, query?, offset?)` -- FULL TEXT BODY of a document. Cached \
+after first read. For long docs (PPMs, LPAs, IC memos) ALWAYS pass \
+`query` (one or two words, in the document's own vocabulary) to get \
+~500-char windows around your topic instead of the first 20k chars. \
+If `error="query_not_found:..."` comes back, try the term the legal \
+text would use (fund docs say 'recallable', 'reinvest', 'Temporary \
+Investment' rather than 'recycling'). A result with `next_offset` is \
+TRUNCATED, not complete: never tell the user a section "isn't in the \
+text" because the first window lacked it.
+- `find_in_documents(text, document_ids?, job_id?)` -- which documents \
+CONTAIN a literal fragment, with the passage around it. Pass \
+`document_ids=[id]` to look inside a document you already found. Keep \
+`text` short; quote style and line breaks are ignored.
 - `get_deal_one_pager(deal_name)` -- fetch the pre-built one-pager for \
 a DEAL (by codename, e.g. 'Project Auto II' -- NOT the company name). \
 Covers Company Overview, Deal Overview, Deal History, Contacts, News & \
@@ -601,6 +609,9 @@ async def _run_loop(
             on_event=on_event,
             max_tokens=MAX_TOKENS,
             max_iters=MAX_ITERS,
+            # On a hard question, answer with what was found rather than
+            # ":warning: Todd got stuck" and nothing (Kristaps, 2026-12-15).
+            wrap_up_on_max_iters=True,
         )
     except Exception as e:
         log.exception("[todd/chat_slack] loop crashed")
