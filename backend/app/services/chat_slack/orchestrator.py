@@ -150,6 +150,14 @@ text" because the first window lacked it.
 CONTAIN a literal fragment, with the passage around it. Pass \
 `document_ids=[id]` to look inside a document you already found. Keep \
 `text` short; quote style and line breaks are ignored.
+- Saying something is NOT in our documents is a strong claim. Make it only \
+about documents you actually searched or read: if a result lists documents \
+as NOT SEARCHED (no extracted text), say which ones could not be checked. \
+And an org's documents are only the ones LINKED to it: when they look thin \
+or off-topic (only NDAs and reports), take the folder from a result's \
+`path` (e.g. 'Deal files/_FUNDS/2026/Primepulse/') and call \
+`find_documents_by_name` on it -- the deal folder often holds files no \
+org was attached to.
 - `get_deal_one_pager(deal_name)` -- fetch the pre-built one-pager for \
 a DEAL (by codename, e.g. 'Project Auto II' -- NOT the company name). \
 Covers Company Overview, Deal Overview, Deal History, Contacts, News & \

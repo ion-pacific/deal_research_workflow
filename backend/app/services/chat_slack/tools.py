@@ -4294,6 +4294,82 @@ def _find_text_in_bodies(
     return rows, coverage
 
 
+#: On a SCOPED find_in_documents (document_ids or a data room), documents
+#: with no extracted text yet are extracted first, via the same dce endpoint
+#: read_document uses, so "no match" covers them too. Capped: dce allows
+#: ~30s per document (OCR is limited to 8 pages on that path), so 10
+#: documents over 5 workers is at most ~60s and usually a few seconds.
+_EXTRACT_ON_SEARCH_MAX = 10
+_EXTRACT_ON_SEARCH_WORKERS = 5
+#: Unsearchable documents named in the result, so the model can say which
+#: ones it could not check (and read_document them) instead of "not there".
+_UNSEARCHED_LISTED = 15
+
+
+def _missing_body_docs(doc_ids: list[int]) -> list[dict]:
+    """Documents in `doc_ids` without extracted text: id, path, and the
+    extraction error if one was recorded (those are not retried)."""
+    with get_conn() as conn:
+        cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        cur.execute(
+            """
+            SELECT id, COALESCE(path, name) AS path, body_extraction_error
+              FROM dealcloud.document
+             WHERE id = ANY(%s) AND body IS NULL
+             ORDER BY id
+            """,
+            (doc_ids,),
+        )
+        return [dict(r) for r in cur.fetchall()]
+
+
+def _extract_missing(missing: list[dict]) -> dict[int, str | None]:
+    """Extract up to _EXTRACT_ON_SEARCH_MAX never-tried documents in
+    parallel. Returns {doc_id: None on success, else the error}."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from ..document_body import _trigger_extraction_via_dce
+
+    todo = [m["id"] for m in missing
+            if not m.get("body_extraction_error")][:_EXTRACT_ON_SEARCH_MAX]
+    if not todo:
+        return {}
+
+    def one(doc_id: int) -> tuple[int, str | None]:
+        try:
+            resp = _trigger_extraction_via_dce(doc_id)
+        except Exception as e:  # noqa: BLE001 -- never fail the search
+            return doc_id, f"{type(e).__name__}: {e}"
+        if resp.get("ok"):
+            return doc_id, None
+        return doc_id, str(resp.get("error") or "extraction_failed")
+
+    with ThreadPoolExecutor(max_workers=_EXTRACT_ON_SEARCH_WORKERS) as pool:
+        return dict(pool.map(one, todo))
+
+
+def _unsearched_note(still_missing: list[dict], errors: dict) -> str:
+    """Names the documents that could NOT be searched, with why."""
+    if not still_missing:
+        return ""
+    lines = [
+        f"NOT SEARCHED -- {len(still_missing)} document(s) have no "
+        f"extracted text, so this result says NOTHING about what they "
+        f"contain:"
+    ]
+    for m in still_missing[:_UNSEARCHED_LISTED]:
+        why = (errors.get(m["id"]) or m.get("body_extraction_error")
+               or "not extracted yet")
+        lines.append(f"- [{m['id']}] {m['path']}  ({str(why)[:80]})")
+    if len(still_missing) > _UNSEARCHED_LISTED:
+        lines.append(f"- ...and {len(still_missing) - _UNSEARCHED_LISTED} more")
+    lines.append(
+        "Do not tell the user these documents lack the text. Say which "
+        "ones could not be checked, or read_document the likely ones."
+    )
+    return "\n".join(lines)
+
+
 class FindInDocumentsInput(BaseModel):
     text: str = Field(
         ...,
@@ -4393,15 +4469,33 @@ def find_in_documents(inp: FindInDocumentsInput, ctx: dict) -> ToolResult:
                     f"{inp.job_id}. Drop job_id to search them directly."
                 ))
 
+    extract_errors: dict = {}
+    still_missing: list[dict] = []
+    extracted_now = 0
+    if doc_ids:
+        # A scoped search is a claim about THESE documents, so make their
+        # text searchable first rather than silently skipping them
+        # (2026-12-15: 5 of 7 Primepulse documents had no text and Todd
+        # reported "our documents don't contain management fee terms").
+        missing = _missing_body_docs(doc_ids)
+        if missing:
+            extract_errors = _extract_missing(missing)
+            extracted_now = sum(1 for e in extract_errors.values() if e is None)
+            still_missing = (_missing_body_docs([m["id"] for m in missing])
+                             if extracted_now else missing)
+
     rows, cov = _find_text_in_bodies(inp.text, doc_ids=doc_ids)
     with_body = cov.get("with_body") or 0
     total = cov.get("total") or 0
     searched = (f"Searched the extracted text of {with_body} of {total} "
                 f"documents in {where}")
-    if total and with_body < total:
+    if extracted_now:
+        searched += f" ({extracted_now} extracted just now for this search)"
+    if total and with_body < total and not doc_ids:
         searched += (f"; {total - with_body} have no extracted text yet, so "
                      f"they could not be searched")
     searched += "."
+    unsearched = _unsearched_note(still_missing, extract_errors)
 
     if not rows:
         return ToolResult(output=(
@@ -4412,6 +4506,7 @@ def find_in_documents(inp: FindInDocumentsInput, ctx: dict) -> ToolResult:
             f"of the same value (for a figure: '3.55' rather than "
             f"'$3.55bn'). Do not tell the user the text is missing from a "
             f"document until a short fragment has also missed."
+            + (f"\n\n{unsearched}" if unsearched else "")
         ))
 
     out = [f"{len(rows)} document(s) contain {inp.text!r}:", ""]
@@ -4421,6 +4516,8 @@ def find_in_documents(inp: FindInDocumentsInput, ctx: dict) -> ToolResult:
         out.append(f"      ...{snippet}...")
     out.append("")
     out.append(searched)
+    if unsearched:
+        out.append(unsearched)
     out.append("Quote from the passage above; call read_document on an id "
                "for the full text.")
     return ToolResult(output="\n".join(out))
