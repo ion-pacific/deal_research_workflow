@@ -46,6 +46,7 @@ import psycopg2.extras
 from pydantic import BaseModel, Field
 
 from ..chat_lib import ToolRegistry, ToolResult
+from ..document_body import DELETED_DOC_WARNING
 from ..org_dossier import get_org_dossier as _get_org_dossier
 from ..org_search import find_comparable_organizations, search_organizations
 from ..session_title import maybe_auto_rename_after_version as _maybe_auto_rename
@@ -1508,7 +1509,7 @@ def read_document_summary_phase4(inp: DocumentIdInput, ctx: dict) -> ToolResult:
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
         cur.execute(
             """
-            SELECT id, name, path, modified_at, web_url, summary
+            SELECT id, name, path, modified_at, web_url, summary, deleted_at
               FROM dealcloud.document
              WHERE id = %s
             """,
@@ -1517,7 +1518,12 @@ def read_document_summary_phase4(inp: DocumentIdInput, ctx: dict) -> ToolResult:
         row = cur.fetchone()
     if row is None:
         return ToolResult(output=f"Document {inp.document_id} not found.")
-    return ToolResult(output=dict(row))
+    out = dict(row)
+    deleted = out.pop("deleted_at")
+    if deleted is not None:
+        out["deleted_from_sharepoint_at"] = deleted
+        out["warning"] = DELETED_DOC_WARNING
+    return ToolResult(output=out)
 
 
 class ReadDocumentInput(BaseModel):

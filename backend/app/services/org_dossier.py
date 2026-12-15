@@ -105,6 +105,7 @@ def get_org_dossier(org_id: int) -> dict[str, Any]:
                    LEFT(COALESCE(d.summary, ''), %s) AS summary
               FROM unique_docs u
               JOIN dealcloud.document d ON d.id = u.doc_id
+             WHERE d.deleted_at IS NULL
              ORDER BY d.modified_at DESC NULLS LAST, d.id DESC
              LIMIT %s
             """,

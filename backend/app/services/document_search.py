@@ -238,8 +238,10 @@ hits AS (
        -- Membership in historical_data_room_entity IS the scope;
        -- Claude reads dealcloud.document.summary directly without
        -- needing the doc to be in ToltIQ.
-    WHERE
+    WHERE d.deleted_at IS NULL
+      AND (
 {_MATCH_WHERE}
+      )
 )
 SELECT id, name, path, modified_at, web_url, summary_preview, score, match_kind
   FROM hits
@@ -271,6 +273,7 @@ SELECT d.id,
      -- See trigram-leg note above: status='uploaded' filter dropped
      -- because Claude rooms never reach that state.
  WHERE de.model = %s
+   AND d.deleted_at IS NULL
  ORDER BY de.embedding <=> (SELECT qvec FROM q)
  LIMIT (SELECT lim FROM q)
 """
@@ -525,6 +528,7 @@ scoped AS MATERIALIZED (
                 AND oe.entity_id = d.id
                 AND oe.organization_id = ANY (%s::int[])
            )
+       AND d.deleted_at IS NULL
 ),
 hits AS (
     SELECT d.id,
@@ -557,8 +561,8 @@ hits AS (
            LEFT(COALESCE(d.summary, ''), 200) AS summary_preview,
 {_score_case(content_on=False)}
     FROM dealcloud.document d
-    WHERE
-       (
+    WHERE d.deleted_at IS NULL
+      AND (
 {_match_where("FALSE")}
        )
 )
@@ -607,6 +611,7 @@ SELECT d.id,
   JOIN dealcloud.document_embedding de
     ON de.document_id = s.id AND de.model = %(model)s
   JOIN dealcloud.document d ON d.id = s.id
+ WHERE d.deleted_at IS NULL
  ORDER BY de.embedding <=> %(qvec)s::public.vector
  LIMIT %(lim)s
 """
@@ -623,6 +628,7 @@ SELECT d.id,
   FROM dealcloud.document_embedding de
   JOIN dealcloud.document d ON d.id = de.document_id
  WHERE de.model = %(model)s
+   AND d.deleted_at IS NULL
  ORDER BY de.embedding <=> %(qvec)s::public.vector
  LIMIT %(lim)s
 """
@@ -718,6 +724,7 @@ hits AS (
 {_SCORE_CASE}
     FROM dealcloud.document d
     WHERE d.id = ANY(%s::int[])
+      AND d.deleted_at IS NULL
       AND (
 {_MATCH_WHERE}
       )
@@ -743,6 +750,7 @@ SELECT d.id,
   JOIN dealcloud.document d ON d.id = de.document_id
  WHERE de.model = %s
    AND d.id = ANY(%s::int[])
+   AND d.deleted_at IS NULL
  ORDER BY de.embedding <=> (SELECT qvec FROM q)
  LIMIT (SELECT lim FROM q)
 """
@@ -866,6 +874,7 @@ WITH matched AS (
       JOIN dealcloud.document d ON d.id = f.document_id
      WHERE f.facet_type = 'ic_criterion'
        AND f.document_id = ANY(%(doc_ids)s::int[])
+       AND d.deleted_at IS NULL
 )
 SELECT d.id,
        d.name,
@@ -1049,6 +1058,7 @@ SELECT d.id, d.name, d.path, d.modified_at, d.web_url,
   JOIN dealcloud.organization_entity oe
     ON oe.entity_type = 'document' AND oe.entity_id = d.id
  WHERE oe.organization_id = ANY(%s::int[])
+   AND d.deleted_at IS NULL
  ORDER BY d.modified_at DESC NULLS LAST
  LIMIT %s
 """

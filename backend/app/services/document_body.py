@@ -28,6 +28,16 @@ from ..db import get_conn
 from .text_match import compile_tolerant
 
 
+#: Shown with any document read by id after dce marked it deleted from
+#: SharePoint (document.deleted_at). Searches skip such files; reads by id
+#: still work because derived facts (exit prices, valuations) cite them.
+DELETED_DOC_WARNING = (
+    "This file was deleted from SharePoint. The content is our last indexed "
+    "copy: do not present it as a current document, and the web_url no "
+    "longer opens."
+)
+
+
 @dataclass
 class DocumentBodyResult:
     document_id: int | None
@@ -46,6 +56,9 @@ class DocumentBodyResult:
     # one would (None when the window reaches the end, or for query results).
     offset: int = 0
     next_offset: int | None = None
+    # Set when the file has been deleted from SharePoint (dce soft delete).
+    # A read by id still works: derived facts cite these documents.
+    deleted_at: str | None = None
 
 
 def _resolve_document_id(
@@ -61,7 +74,8 @@ def _resolve_document_id(
         with get_conn() as conn:
             cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
             cur.execute(
-                "SELECT id FROM dealcloud.document WHERE web_url = %s LIMIT 1",
+                "SELECT id FROM dealcloud.document WHERE web_url = %s"
+                " ORDER BY (deleted_at IS NULL) DESC LIMIT 1",
                 (web_url,),
             )
             row = cur.fetchone()
@@ -78,6 +92,7 @@ def _resolve_document_id(
                 """
                 SELECT id FROM dealcloud.document
                  WHERE name ILIKE %s
+                   AND deleted_at IS NULL
                  ORDER BY modified_at DESC NULLS LAST, id DESC
                  LIMIT 1
                 """,
@@ -97,7 +112,7 @@ def _read_cached_row(document_id: int) -> Optional[dict]:
         cur.execute(
             """
             SELECT id, name, path, web_url, modified_at, mime_type, summary,
-                   body, body_extracted_at, body_extraction_error
+                   body, body_extracted_at, body_extraction_error, deleted_at
               FROM dealcloud.document
              WHERE id = %s
             """,
@@ -225,7 +240,16 @@ def get_document_body(
             truncated=False, body=None, cached=False,
             error="document_not_found",
         )
+    result = _body_result(row, doc_id, max_chars=max_chars, query=query,
+                          offset=offset)
+    deleted = row.get("deleted_at")
+    if deleted is not None:
+        result.deleted_at = deleted.isoformat()
+    return result
 
+
+def _body_result(row: dict, doc_id: int, *, max_chars: int,
+                 query: Optional[str], offset: int) -> DocumentBodyResult:
     body = row["body"]
     cached = body is not None
     error = row["body_extraction_error"]
@@ -319,6 +343,9 @@ def to_tool_output(result: DocumentBodyResult) -> dict:
         "cached":       result.cached,
         "error":        result.error,
     }
+    if result.deleted_at:
+        out["deleted_from_sharepoint_at"] = result.deleted_at
+        out["warning"] = DELETED_DOC_WARNING
     if result.offset:
         out["offset"] = result.offset
     if result.next_offset is not None:
