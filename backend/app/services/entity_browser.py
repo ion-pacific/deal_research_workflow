@@ -166,6 +166,10 @@ def _build_where_and_params(
         date_expr = spec["date_col_expr"]
     else:
         date_expr = f'e.{spec["date_col"]}'
+    if entity_type == "document":
+        # Files deleted from SharePoint keep their row (derived facts cite
+        # them) but carry deleted_at; don't list them.
+        where_parts.append("e.deleted_at IS NULL")
 
     if filt.date_from is not None:
         where_parts.append(f"{date_expr} >= %s::timestamptz")

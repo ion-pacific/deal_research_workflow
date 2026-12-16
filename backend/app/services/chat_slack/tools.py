@@ -34,6 +34,7 @@ from ...db import get_conn
 from ..embed import EmbedError, EmbedNotConfigured, embed_query, vector_literal
 from ..embed import MODEL as _EMBED_MODEL
 from ..text_match import tolerant_pattern
+from ..document_body import DELETED_DOC_WARNING
 
 
 # ---------------------------------------------------------------------------
@@ -338,7 +339,7 @@ def read_document_summary(inp: DocumentIdInput, ctx: dict) -> ToolResult:
         cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
         cur.execute(
             """
-            SELECT id, name, path, modified_at, web_url, summary
+            SELECT id, name, path, modified_at, web_url, summary, deleted_at
               FROM dealcloud.document
              WHERE id = %s
             """,
@@ -347,16 +348,18 @@ def read_document_summary(inp: DocumentIdInput, ctx: dict) -> ToolResult:
         row = cur.fetchone()
     if row is None:
         return ToolResult(output=f"Document {inp.document_id} not found.")
-    return ToolResult(
-        output={
-            "id":          row["id"],
-            "name":        row["name"],
-            "path":        row["path"],
-            "modified_at": row["modified_at"],
-            "web_url":     row["web_url"],
-            "summary":     row["summary"] or "(no summary)",
-        }
-    )
+    out = {
+        "id":          row["id"],
+        "name":        row["name"],
+        "path":        row["path"],
+        "modified_at": row["modified_at"],
+        "web_url":     row["web_url"],
+        "summary":     row["summary"] or "(no summary)",
+    }
+    if row["deleted_at"] is not None:
+        out["deleted_from_sharepoint_at"] = row["deleted_at"]
+        out["warning"] = DELETED_DOC_WARNING
+    return ToolResult(output=out)
 
 
 class SearchDocumentsInput(BaseModel):
@@ -1132,6 +1135,7 @@ SELECT duc.organization_id, duc.name, duc.connection_source,
           ON oe.entity_type = 'document' AND oe.entity_id = dc.doc_id
         JOIN dealcloud.document doc ON doc.id = dc.doc_id
        WHERE oe.organization_id = duc.organization_id
+         AND doc.deleted_at IS NULL
        ORDER BY (dc.n_orgs <= 10) DESC, doc.modified_at DESC NULLS LAST
        LIMIT 1
   ) ev ON TRUE
@@ -1162,6 +1166,7 @@ def _ic_memo_allocation(cur, deal_id: int) -> dict:
           FROM dealcloud.document_deal dd
           JOIN dealcloud.document doc ON doc.id = dd.document_id
          WHERE dd.deal_id = %s
+           AND doc.deleted_at IS NULL
            AND (doc.name ILIKE %s OR doc.name ILIKE %s OR doc.name ILIKE %s)
          ORDER BY (doc.name ILIKE %s) DESC, doc.modified_at DESC NULLS LAST
          LIMIT 1
@@ -4170,6 +4175,7 @@ def _find_docs_by_path(
         SELECT id, name, path, web_url, summary IS NOT NULL AS readable
         FROM dealcloud.document
         WHERE path ILIKE %s
+          AND deleted_at IS NULL
     """
     args: list = [f"%{text}%"]
     if doc_ids is not None:
@@ -4265,7 +4271,7 @@ def _find_text_in_bodies(
             SELECT count(*) AS total,
                    count(*) FILTER (WHERE body IS NOT NULL) AS with_body
             FROM dealcloud.document
-            WHERE true{scope_sql}
+            WHERE deleted_at IS NULL{scope_sql}
             """,
             tuple(scope_args),
         )
@@ -4279,7 +4285,7 @@ def _find_text_in_bodies(
                 SELECT id, name, path, body,
                        regexp_instr(body, %s, 1, 1, 0, 'i') AS pos
                 FROM dealcloud.document
-                WHERE body ~* %s{scope_sql}
+                WHERE body ~* %s AND deleted_at IS NULL{scope_sql}
             )
             SELECT id, name, path, pos,
                    substring(body from greatest(1, pos - %s) for %s) AS snippet
@@ -4316,6 +4322,7 @@ def _missing_body_docs(doc_ids: list[int]) -> list[dict]:
             SELECT id, COALESCE(path, name) AS path, body_extraction_error
               FROM dealcloud.document
              WHERE id = ANY(%s) AND body IS NULL
+               AND deleted_at IS NULL
              ORDER BY id
             """,
             (doc_ids,),
