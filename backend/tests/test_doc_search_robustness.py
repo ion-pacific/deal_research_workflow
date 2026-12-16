@@ -104,6 +104,7 @@ def _capture_search(monkeypatch):
         return [], {"total": len(doc_ids or [1]), "with_body": len(doc_ids or [1])}
 
     monkeypatch.setattr(slack_tools, "_find_text_in_bodies", fake)
+    monkeypatch.setattr(slack_tools, "_missing_body_docs", lambda ids: [])
     return seen
 
 
@@ -276,3 +277,83 @@ def test_leaked_markup_variants():
     # Normal Slack links and markdown links are untouched.
     assert md("<https://x.com|X> and [Y](https://y.com)") == \
         "<https://x.com|X> and <https://y.com|Y>"
+
+
+# ---- find_in_documents: extract before a scoped search, name what's left ------
+
+def _scoped_env(monkeypatch, missing, extract_result, hits=()):
+    """missing: docs without text before extraction; extract_result:
+    {doc_id: None | error} from dce; after extraction the successes have
+    text."""
+    from app.services import document_body
+
+    state = {"missing": {m["id"]: m for m in missing}, "calls": []}
+
+    def missing_docs(ids):
+        return [state["missing"][i] for i in ids if i in state["missing"]]
+
+    def trigger(doc_id):
+        state["calls"].append(doc_id)
+        err = extract_result.get(doc_id, "boom")
+        if err is None:
+            state["missing"].pop(doc_id, None)
+            return {"ok": True, "body": "x"}
+        return {"ok": False, "error": err}
+
+    def search(text, doc_ids=None):
+        n = len(doc_ids or [])
+        return list(hits), {"total": n, "with_body": n - len(state["missing"])}
+
+    monkeypatch.setattr(slack_tools, "_missing_body_docs", missing_docs)
+    monkeypatch.setattr(document_body, "_trigger_extraction_via_dce", trigger)
+    monkeypatch.setattr(slack_tools, "_find_text_in_bodies", search)
+    return state
+
+
+def test_scoped_search_extracts_missing_text_first(monkeypatch):
+    missing = [{"id": i, "path": f"/Primepulse/{i}.pdf",
+                "body_extraction_error": None} for i in (1, 2, 3)]
+    state = _scoped_env(monkeypatch, missing, {1: None, 2: None, 3: "pdf_encrypted"})
+    out = slack_tools.find_in_documents(
+        slack_tools.FindInDocumentsInput(text="management fee",
+                                         document_ids=[1, 2, 3, 4]), {},
+    ).output
+    assert sorted(state["calls"]) == [1, 2, 3]
+    assert "Searched the extracted text of 3 of 4" in out
+    assert "2 extracted just now" in out
+    assert "NOT SEARCHED -- 1 document(s)" in out
+    assert "[3] /Primepulse/3.pdf  (pdf_encrypted)" in out
+    assert "Do not tell the user these documents lack the text" in out
+
+
+def test_known_extraction_failures_are_not_retried(monkeypatch):
+    missing = [{"id": 9, "path": "/scan.pdf",
+                "body_extraction_error": "too_large"}]
+    state = _scoped_env(monkeypatch, missing, {})
+    out = slack_tools.find_in_documents(
+        slack_tools.FindInDocumentsInput(text="fee", document_ids=[9]), {},
+    ).output
+    assert state["calls"] == []
+    assert "[9] /scan.pdf  (too_large)" in out
+
+
+def test_extraction_is_capped(monkeypatch):
+    n = slack_tools._EXTRACT_ON_SEARCH_MAX + 5
+    missing = [{"id": i, "path": f"/{i}", "body_extraction_error": None}
+               for i in range(n)]
+    state = _scoped_env(monkeypatch, missing, {i: None for i in range(n)})
+    out = slack_tools.find_in_documents(
+        slack_tools.FindInDocumentsInput(text="fee", document_ids=list(range(n))), {},
+    ).output
+    assert len(state["calls"]) == slack_tools._EXTRACT_ON_SEARCH_MAX
+    assert "NOT SEARCHED -- 5 document(s)" in out
+
+
+def test_unscoped_search_does_not_extract(monkeypatch):
+    state = _scoped_env(monkeypatch, [], {})
+    called = []
+    monkeypatch.setattr(slack_tools, "_missing_body_docs",
+                        lambda ids: called.append(ids) or [])
+    slack_tools.find_in_documents(
+        slack_tools.FindInDocumentsInput(text="fee"), {})
+    assert called == [] and state["calls"] == []
