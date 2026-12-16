@@ -4322,6 +4322,7 @@ def _missing_body_docs(doc_ids: list[int]) -> list[dict]:
             SELECT id, COALESCE(path, name) AS path, body_extraction_error
               FROM dealcloud.document
              WHERE id = ANY(%s) AND body IS NULL
+               AND deleted_at IS NULL
              ORDER BY id
             """,
             (doc_ids,),
