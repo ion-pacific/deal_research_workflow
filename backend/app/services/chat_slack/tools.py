@@ -233,7 +233,12 @@ def bundle_via_supersede(inp: OrgIdsInput, ctx: dict) -> ToolResult:
         "hold, taken from that manager's OTHER deals -- often a different "
         "vintage, so it is NOT counted in `in_portfolio`: report it as "
         "possible indirect exposure to verify, never as a holding). "
-        "Restricted to deal.status IN ('Portfolio Company', 'Partnership')."
+        "Restricted to deal.status IN ('Portfolio Company', 'Partnership'). "
+        "Each list carries `count` (all matches), `returned` (rows "
+        "included) and `truncated`: the counterparty and underlying lists "
+        "are complete unless `truncated` is true, and "
+        "`doc_only_underlying_hints` is always just a sample. Never present "
+        "a truncated list as complete -- say how many were left out."
     ),
     OrgIdsInput,
 )
@@ -248,7 +253,11 @@ def get_org_portfolio_status(inp: OrgIdsInput, ctx: dict) -> ToolResult:
         "passed/dead, or anything else in DealCloud? Like "
         "get_org_portfolio_status but without the status filter, so it "
         "includes failed/dropped/pipeline deals too. Returns `assessed`, "
-        "`deals_total`, `by_status`, `as_counterparty`, `as_underlying`."
+        "`deals_total`, `by_status`, `as_counterparty`, `as_underlying`, "
+        "plus `as_counterparty_count` / `as_underlying_count` (all matches) "
+        "and `as_counterparty_truncated` / `as_underlying_truncated`. The "
+        "lists hold at most 100 deals each, newest first; when a "
+        "*_truncated flag is true, say the list is partial."
     ),
     OrgIdsInput,
 )

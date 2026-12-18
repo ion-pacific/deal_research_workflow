@@ -27,6 +27,16 @@ def _plural(n: int, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
+def _truncation_note(obj: dict) -> str:
+    """Flag a list the SQL function cut short. _bullet_list's own
+    "…and N more" only covers rows we received, not rows the function
+    never returned."""
+    count, returned = obj.get("count"), obj.get("returned")
+    if obj.get("truncated") and count is not None and returned is not None:
+        return f"\n_{count - returned} more not returned by the lookup_"
+    return ""
+
+
 def _bullet_list(lines: list[str], cap: int = 5) -> str:
     """Join up to `cap` lines as a Slack bullet list, with an overflow
     indicator if more were available."""
@@ -104,7 +114,8 @@ def render_q1(data: dict, org_label: str) -> tuple[str, list[dict]]:
             for d in cp.get("deals", [])
         ]
         blocks.append(section(
-            f"*As counterparty* ({_plural(cp['count'], 'deal')}):\n{_bullet_list(lines)}"
+            f"*As counterparty* ({_plural(cp['count'], 'deal')}):\n"
+            f"{_bullet_list(lines, cap=10)}{_truncation_note(cp)}"
         ))
     if und.get("count", 0):
         lines = [
@@ -114,7 +125,8 @@ def render_q1(data: dict, org_label: str) -> tuple[str, list[dict]]:
             for d in und.get("deals", [])
         ]
         blocks.append(section(
-            f"*As underlying company* ({_plural(und['count'], 'deal')}):\n{_bullet_list(lines)}"
+            f"*As underlying company* ({_plural(und['count'], 'deal')}):\n"
+            f"{_bullet_list(lines, cap=10)}{_truncation_note(und)}"
         ))
     if hints.get("count", 0):
         lines = [
@@ -158,7 +170,10 @@ def render_q2(data: dict, org_label: str) -> tuple[str, list[dict]]:
             f"*{d['name']}* — {d['status']} ({_fmt_date(d.get('date'))})"
             for d in cp
         ]
-        blocks.append(section(f"*As counterparty:*\n{_bullet_list(lines, cap=10)}"))
+        more = (data.get("as_counterparty_count") or len(cp)) - len(cp)
+        note = f"\n_{more} older deals not returned by the lookup_" \
+            if data.get("as_counterparty_truncated") and more > 0 else ""
+        blocks.append(section(f"*As counterparty:*\n{_bullet_list(lines, cap=10)}{note}"))
     if und:
         lines = [
             f"*{d['deal_name']}* — under *{d.get('parent_org_name', 'unknown')}*"

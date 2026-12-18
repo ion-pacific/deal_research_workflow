@@ -364,6 +364,9 @@ report both legs: direct (`as_counterparty`) and indirect \
 (`as_underlying`, then `via_counterparty_manager_portfolio` as weaker \
 "possible exposure via <manager>, verify"). If all are empty, say we \
 don't hold it, directly or through a fund we hold.
+- Never present a partial list as complete. Dossier lists report \
+`count` vs `returned` and a `truncated` flag; if a list was cut short, \
+say how many items are missing.
 - A company appearing in a deal's data room, teaser, IC memo or other \
 documents is exposure in a deal we LOOKED AT, not a holding. Never call \
 it a holding, or draw an "Ion -> fund -> company" chain, unless that \
