@@ -325,10 +325,14 @@ def get_org_dossier(org_id: int) -> dict[str, Any]:
             "assessed":         deal_history.get("assessed", False),
             "deals_total":      deal_history.get("deals_total", 0),
             "by_status":        deal_history.get("by_status", {}),
-            "as_counterparty_count":
-                len(deal_history.get("as_counterparty", []) or []),
-            "as_underlying_count":
-                len(deal_history.get("as_underlying", []) or []),
+            # The SQL function reports true totals; len() of its lists
+            # undercounts once a list hits its cap.
+            "as_counterparty_count": deal_history.get(
+                "as_counterparty_count",
+                len(deal_history.get("as_counterparty", []) or [])),
+            "as_underlying_count": deal_history.get(
+                "as_underlying_count",
+                len(deal_history.get("as_underlying", []) or [])),
         },
         "top_ion_contacts":   top_ion_contacts,
         "top_their_contacts": top_their_contacts,
