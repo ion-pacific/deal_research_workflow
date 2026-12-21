@@ -28,6 +28,7 @@ from ..data_room_build import (REASON_OVER_CAP, REASON_STALE_SKIP,
                                REASON_UNREADABLE, REASON_UNSUPPORTED,
                                describe_unread_doc, partition_unread_docs)
 from ..org_dossier import get_org_dossier as _get_org_dossier
+from ..org_investment import get_org_investment_summary as _org_investment_summary
 from ..org_search import find_comparable_organizations, search_organizations
 from .deals_tracker import compute_new_deals_to_discuss, TrackerError
 from ...db import get_conn
@@ -244,6 +245,32 @@ def bundle_via_supersede(inp: OrgIdsInput, ctx: dict) -> ToolResult:
 )
 def get_org_portfolio_status(inp: OrgIdsInput, ctx: dict) -> ToolResult:
     return _call_dossier_fn("org_portfolio_status", inp.org_ids)
+
+
+@slack_registry.tool(
+    "get_org_investment_summary",
+    (
+        "THE tool for 'how much have we invested in X?', 'what is our "
+        "exposure / position / cost basis in X?', 'what is X worth to us?'. "
+        "Reads Finance's quarterly Performance Summary ledger (the book of "
+        "record), not DealCloud's money fields, which are often stale or "
+        "blank. Returns a ready-to-quote `headline`, the `basis` (gross "
+        "cumulative Investment Capital across Ion's funds plus the deals' "
+        "own SPVs), the `source` workbook and as-of date, `totals` split "
+        "by exposure type (deal's own SPV / Ion fund slice / look-through "
+        "via a multi-company position such as a fund-of-funds), every deal "
+        "and vehicle under `direct`, `look_through` entries each with a "
+        "worked `calculation`, plus `gaps` (what the total leaves out; "
+        "`complete` is false when there are any) and `data_quality`. When "
+        "answering, always state the basis and the as-of date, give the "
+        "split by exposure type, keep look-through separate from the direct "
+        "total and show its calculation, and say what `gaps` lists. Never "
+        "replace these figures with DealCloud's invested_capital."
+    ),
+    OrgIdsInput,
+)
+def get_org_investment_summary(inp: OrgIdsInput, ctx: dict) -> ToolResult:
+    return ToolResult(output=_org_investment_summary(inp.org_ids))
 
 
 @slack_registry.tool(
