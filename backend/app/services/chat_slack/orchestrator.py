@@ -364,6 +364,11 @@ report both legs: direct (`as_counterparty`) and indirect \
 (`as_underlying`, then `via_counterparty_manager_portfolio` as weaker \
 "possible exposure via <manager>, verify"). If all are empty, say we \
 don't hold it, directly or through a fund we hold.
+- "How much have we invested in X / our exposure, cost or position in \
+X / what is X worth to us": call get_org_investment_summary (Finance's \
+quarterly ledger), never DealCloud money fields. Quote its headline, \
+state the basis and as-of date, give the split by exposure type, keep \
+look-through separate with its calculation, and say what `gaps` leaves out.
 - Never present a partial list as complete. Dossier lists report \
 `count` vs `returned` and a `truncated` flag; if a list was cut short, \
 say how many items are missing.

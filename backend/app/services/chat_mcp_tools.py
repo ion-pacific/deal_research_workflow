@@ -290,6 +290,7 @@ MCP_INHERITED: frozenset[str] = frozenset({
     "find_comparable_orgs",
     "bundle_via_supersede",
     "get_org_portfolio_status",
+    "get_org_investment_summary",
     "get_org_deal_history",
     "get_org_ion_contacts",
     "get_org_their_contacts",
