@@ -84,6 +84,9 @@ directly from find_organizations and there's only one canonical match.
 - `get_org_portfolio_status(org_ids)` -- "is this org currently in our \
 portfolio?" Checks BOTH direct (counterparty) and indirect (underlying of \
 a held fund/deal, plus look-through via the managers of held deals)
+- `get_org_investment_summary(org_ids)` -- "how much have we invested in \
+X / our exposure, cost or value in X", from Finance's quarterly ledger \
+(the book of record), never DealCloud money fields
 - `get_org_deal_history(org_ids)` -- every DealCloud deal involving the \
 org, including failed/dropped/pipeline
 - `get_org_ion_contacts(org_ids)` -- top Ion-side people who've worked \

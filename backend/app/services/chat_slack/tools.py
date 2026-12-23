@@ -134,6 +134,16 @@ _LINK_RULE = (
 
 
 
+# Appended to the descriptions of fund tools that carry DealCloud deal money
+# fields (task a0710026 fix 5: the 2026-12-17 Moove answer came from those).
+MONEY_ROUTING = (
+    "For how much Ion has invested in a COMPANY (its cost, exposure or "
+    "position, across all Ion funds and SPVs), call "
+    "get_org_investment_summary instead: the per-deal DealCloud money "
+    "fields here are secondary and can be stale or blank."
+)
+
+
 @slack_registry.tool(
     "find_organizations",
     (
@@ -148,7 +158,9 @@ _LINK_RULE = (
         "ALWAYS use this when the user mentions a company by name OR asks to "
         "find companies matching a theme/sector -- don't guess from prior "
         "knowledge. (To find companies similar to one we already have, "
-        "prefer `find_comparable_orgs`.)"
+        "prefer `find_comparable_orgs`.) Next step for 'how much have we "
+        "invested in X' / exposure / cost / value questions: pass the org "
+        "ids to get_org_investment_summary."
     ),
     FindOrganizationsInput,
 )
@@ -239,7 +251,10 @@ def bundle_via_supersede(inp: OrgIdsInput, ctx: dict) -> ToolResult:
         "included) and `truncated`: the counterparty and underlying lists "
         "are complete unless `truncated` is true, and "
         "`doc_only_underlying_hints` is always just a sample. Never present "
-        "a truncated list as complete -- say how many were left out."
+        "a truncated list as complete -- say how many were left out. "
+        "This answers WHETHER and HOW we hold the org, not HOW MUCH: for "
+        "invested capital, exposure, cost basis or value, call "
+        "get_org_investment_summary."
     ),
     OrgIdsInput,
 )
@@ -346,7 +361,9 @@ def get_org_communication_timeline(inp: OrgIdsInput, ctx: dict) -> ToolResult:
         "use list_org_recent_documents for a company's full document list "
         "rather than assuming the dossier showed everything. Use when "
         "the user wants a quick \"what's this org\" answer or to compare "
-        "similarly-named candidates by recent activity. ~2-3 KB."
+        "similarly-named candidates by recent activity. ~2-3 KB. It carries "
+        "no money figures: for how much we have invested in the org, call "
+        "get_org_investment_summary."
     ),
     OrgIdInput,
 )
@@ -1261,7 +1278,9 @@ def _ic_memo_allocation(cur, deal_id: int) -> dict:
         "document link. MOST are LOW-confidence market-map / comparable / "
         "customer mentions, NOT holdings -- never present a low/medium derived "
         "company as a portfolio company without saying so and citing its "
-        "evidence doc; (3) `deal_financials` (deal-level NAV/invested) and "
+        "evidence doc; (3) `deal_financials` (deal-level NAV/invested from "
+        "DealCloud -- secondary and possibly stale; for how much Ion has "
+        "invested in a company use get_org_investment_summary) and "
         "`nav_allocation` (the IC-memo passage to read any per-company split "
         "from -- there is NO structured per-company allocation, so only report "
         "percentages actually stated in that excerpt). Read-only. Prefer this "
@@ -1832,7 +1851,7 @@ class ListFundsInput(BaseModel):
         "no data at all (`source: no_data`). Filter with `name` (fuzzy) or "
         "`reportable_only`; page with limit/offset. Use get_fund_status for "
         "one fund's full per-deal breakdown, and get_fundraising_summary "
-        "for a per-LP commitment breakdown."
+        "for a per-LP commitment breakdown. " + MONEY_ROUTING
     ),
     ListFundsInput,
 )
@@ -1935,7 +1954,7 @@ class FundStatusInput(BaseModel):
         "read each block's `note`/`source` before quoting a number as exact. "
         "For a per-LP commitment breakdown instead, use "
         "get_fundraising_summary; for a bulk view across all funds, use "
-        "list_funds."
+        "list_funds. " + MONEY_ROUTING
     ),
     FundStatusInput,
 )
